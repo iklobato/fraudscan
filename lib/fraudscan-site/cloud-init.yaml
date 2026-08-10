@@ -1,0 +1,29 @@
+#cloud-config
+package_update: true
+package_upgrade: false
+packages:
+  - python3
+  # DNS lookups in the scanner. WHOIS needs no package: it speaks port 43 over a
+  # raw socket. No `dig`/`whois` binaries, so the scanner works out of the box.
+  - python3-dnspython
+  - ca-certificates
+  - ufw
+  - nginx
+
+runcmd:
+  # 512 MB is enough to serve verdicts (24 MB) but not to rebuild the lists
+  # (323 MB peak). Swap covers the weekly refresh without paying for more RAM.
+  - [sh, -c, "fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile"]
+  - [sh, -c, "echo '/swapfile none swap sw 0 0' >> /etc/fstab"]
+  - [sh, -c, "echo 'vm.swappiness=10' >> /etc/sysctl.conf && sysctl -p"]
+  - [useradd, -m, -s, /bin/bash, fraudscan]
+  - [mkdir, -p, /opt/fraudscan, /var/lib/fraudscan]
+  - [chown, -R, "fraudscan:fraudscan", /opt/fraudscan, /var/lib/fraudscan]
+  # Only encrypted DNS is exposed. Port 53 stays shut: an open UDP resolver on a
+  # public IP is an amplification weapon, not a feature.
+  - [sh, -c, "ufw default deny incoming && ufw default allow outgoing"]
+  - [sh, -c, "ufw allow 22/tcp && ufw allow 443/tcp && ufw allow 853/tcp && ufw --force enable"]
+  - [systemctl, stop, nginx]
+  - [systemctl, disable, nginx]
+
+final_message: "fraudscan-dns pronto para receber o codigo"

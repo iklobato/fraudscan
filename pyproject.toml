@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fraudscan"
+version = "0.1.0"
+description = "Self-hosted encrypted DNS that blocks scam shops and phishing before payment"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "dnspython>=2.4",
+    "pydantic>=2",
+    "pydantic-settings>=2.3",
+]
+
+# Centralized configuration. Loaded by lib/config.py via pydantic-settings.
+# Real per-deployment values (domain, public_ip, acme_email, keys) are normally
+# set through the environment (FRAUDSCAN_DOMAIN=..., etc.) so nothing personal is
+# committed. An environment variable ALWAYS wins over what is written here.
+[tool.fraudscan]
+# --- per deployment (placeholders: example.com / RFC 5737 TEST-NET) ---
+domain = "dns.example.com"
+public_ip = "203.0.113.10"
+acme_email = "you@example.com"
+cert_mode = "doh"            # "doh" (single-name cert) or "full" (wildcard, adds Android/DoT)
+enable_port53 = false
+log_level = "INFO"
+block_ads = true          # block ad/tracking/marketing hosts (HaGeZi Pro)
+canary_domain = "example.com"  # always blocked, so anyone can test the install
+data_dir = "/var/lib/fraudscan"
+
+# --- operational tunables (rarely changed) ---
+user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+body_limit = 4000000
+favicon_min_bytes = 100
+mmap_bytes = 67108864
+wayback_timeout = 8
+crtsh_timeout = 10
+net_timeout = 25
+dns_port = 5353
+doh_port = 8053
+daemon_host = "127.0.0.1"
+daemon_port = 8787
+pending_ttl = 30
+block_score = 75.0
+ip_allow_days = 30
+popular_rank = 100000
+upstream_dns = "1.1.1.1"

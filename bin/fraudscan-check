@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Check the production resolver from outside, the way a device would use it.
+
+Every check answers one question a user could ask: does my phone get protected,
+does my house get protected, and is the service still closed to strangers. The
+canary is example.com, marked blocked on the server on purpose: a real scam site
+would eventually go offline or have its verdict expire, and a health check that
+drifts is worse than none.
+
+    fraudscan-check                 # uses FRAUDSCAN_CHECK_TOKEN from the environment
+    fraudscan-check <token>
+    fraudscan-check --json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+# This checker runs from outside the server, so it reads the deployment's values
+# from the environment (or fraudscan.conf if you source it). Placeholder defaults
+# keep the repo free of any operator's real domain/IP.
+DOMAIN = os.environ.get("FRAUDSCAN_DOMAIN", "dns.example.com")
+SERVER_IP = os.environ.get("FRAUDSCAN_PUBLIC_IP", "203.0.113.10")
+CANARY = "example.com"        # marked blocked on the server
+CONTROL = "google.com"        # must keep resolving normally
+ENV_FILE = pathlib.Path(os.environ["FRAUDSCAN_ENV"]) if os.environ.get("FRAUDSCAN_ENV") else None
+
+OK, FAIL, WARN = "ok", "FALHA", "aviso"
+
+
+class Dns:
+    """Minimal DNS client: build a question, read the response code."""
+
+    @staticmethod
+    def query(name: str) -> bytes:
+        message = struct.pack(">HHHHHH", 0x4242, 0x0100, 1, 0, 0, 0)
+        for label in name.split("."):
+            message += bytes([len(label)]) + label.encode()
+        return message + b"\x00" + struct.pack(">HH", 1, 1)
+
+    @staticmethod
+    def rcode(data: bytes) -> str:
+        if len(data) < 4:
+            return "vazio"
+        return {0: "NOERROR", 2: "SERVFAIL", 3: "NXDOMAIN"}.get(
+            struct.unpack(">H", data[2:4])[0] & 0xF, "outro")
+
+    @staticmethod
+    def over_udp(name: str, host: str, timeout: float = 6) -> str:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(timeout)
+        try:
+            sock.sendto(Dns.query(name), (host, 53))
+            return Dns.rcode(sock.recvfrom(4096)[0])
+        except socket.timeout:
+            return "sem resposta"
+        finally:
+            sock.close()
+
+    @staticmethod
+    def over_tls(name: str, host: str, timeout: float = 10) -> str:
+        payload = Dns.query(name)
+        context = ssl.create_default_context()
+        with context.wrap_socket(socket.create_connection((host, 853), timeout=timeout),
+                                 server_hostname=host) as tls:
+            tls.sendall(struct.pack(">H", len(payload)) + payload)
+            header = tls.recv(2)
+            if not header:
+                return "recusado"
+            return Dns.rcode(tls.recv(struct.unpack(">H", header)[0]))
+
+    @staticmethod
+    def over_https(name: str, token: str, timeout: float = 15) -> tuple[int, str]:
+        request = urllib.request.Request(
+            f"https://{DOMAIN}/u/{token}/dns-query", data=Dns.query(name),
+            headers={"Content-Type": "application/dns-message"})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.status, Dns.rcode(response.read())
+        except urllib.error.HTTPError as error:
+            return error.code, "-"
+
+
+class Check:
+    def __init__(self, name: str, detail: str, status: str) -> None:
+        self.name, self.detail, self.status = name, detail, status
+
+    @property
+    def icon(self) -> str:
+        return {OK: "ok  ", FAIL: "FALHA", WARN: "aviso"}[self.status]
+
+
+class Production:
+    """The suite. Each method returns one Check and never raises."""
+
+    def __init__(self, token: str, slug: str | None = None) -> None:
+        self.token = token
+        self.slug = slug
+
+    def run(self) -> list[Check]:
+        checks = [self.landing_page, self.secret_not_public, self.doh_blocks,
+                  self.doh_allows, self.doh_needs_token, self.certificate]
+        if self.slug:
+            checks += [self.dot_blocks, self.dot_rejects_stranger]
+        checks += [self.plain_dns, self.not_open_resolver]
+        results = []
+        for check in checks:
+            try:
+                results.append(check())
+            except Exception as exc:
+                results.append(Check(check.__name__, f"erro: {type(exc).__name__}: {exc}", FAIL))
+        return results
+
+    # -- web ---------------------------------------------------------------
+
+    def landing_page(self) -> Check:
+        with urllib.request.urlopen(f"https://{DOMAIN}/", timeout=15) as response:
+            size = len(response.read())
+        return Check("pagina publica", f"HTTP {response.status}, {size} bytes",
+                     OK if response.status == 200 and size > 3000 else FAIL)
+
+    def secret_not_public(self) -> Check:
+        with urllib.request.urlopen(f"https://{DOMAIN}/", timeout=15) as response:
+            body = response.read().decode("utf-8", "replace")
+        leaked = self.token in body
+        return Check("codigo fora da pagina publica",
+                     "vazou!" if leaked else "nenhum codigo na pagina", FAIL if leaked else OK)
+
+    def certificate(self) -> Check:
+        context = ssl.create_default_context()
+        with context.wrap_socket(socket.create_connection((DOMAIN, 443), timeout=10),
+                                 server_hostname=DOMAIN) as tls:
+            cert = tls.getpeercert()
+        expires = ssl.cert_time_to_seconds(cert["notAfter"])
+        days = int((expires - time.time()) / 86400)
+        names = {value for key, value in cert.get("subjectAltName", ()) if key == "DNS"}
+        wildcard = f"*.{DOMAIN}" in names
+        status = OK if days > 14 and wildcard else (WARN if days > 7 else FAIL)
+        return Check("certificado", f"vence em {days} dias, curinga={'sim' if wildcard else 'NAO'}",
+                     status)
+
+    # -- iPhone and Mac ----------------------------------------------------
+
+    def doh_blocks(self) -> Check:
+        status, rcode = Dns.over_https(CANARY, self.token)
+        return Check("DoH bloqueia (iPhone)", f"HTTP {status}, {CANARY} -> {rcode}",
+                     OK if status == 200 and rcode == "NXDOMAIN" else FAIL)
+
+    def doh_allows(self) -> Check:
+        status, rcode = Dns.over_https(CONTROL, self.token)
+        return Check("DoH libera o resto", f"HTTP {status}, {CONTROL} -> {rcode}",
+                     OK if status == 200 and rcode == "NOERROR" else FAIL)
+
+    def doh_needs_token(self) -> Check:
+        status, _ = Dns.over_https(CONTROL, "codigoinventado123456")
+        return Check("DoH exige codigo", f"codigo falso -> HTTP {status}",
+                     OK if status == 403 else FAIL)
+
+    # -- Android -----------------------------------------------------------
+
+    def dot_blocks(self) -> Check:
+        rcode = Dns.over_tls(CANARY, f"{self.slug}.{DOMAIN}")
+        return Check("DoT bloqueia (Android)", f"{CANARY} -> {rcode}",
+                     OK if rcode == "NXDOMAIN" else FAIL)
+
+    def dot_rejects_stranger(self) -> Check:
+        try:
+            rcode = Dns.over_tls(CONTROL, f"naoexiste-{int(time.time())}.{DOMAIN}", timeout=8)
+        except Exception:
+            rcode = "recusado"
+        return Check("DoT recusa desconhecido", f"nome fora da lista -> {rcode}",
+                     OK if rcode in ("recusado", "vazio") else FAIL)
+
+    # -- router ------------------------------------------------------------
+
+    def plain_dns(self) -> Check:
+        rcode = Dns.over_udp(CANARY, SERVER_IP)
+        if rcode == "sem resposta":
+            return Check("porta 53 (roteador)",
+                         "esta rede nao esta liberada; abra /u/<codigo>/liberar-ip daqui", WARN)
+        return Check("porta 53 (roteador)", f"{CANARY} -> {rcode}",
+                     OK if rcode == "NXDOMAIN" else FAIL)
+
+    def not_open_resolver(self) -> Check:
+        """Asked from the server itself, whose own address is not on the list.
+
+        This is the check that matters most: an open resolver on port 53 is what
+        gets a machine used for amplification attacks and then suspended.
+        """
+        # Sent over stdin instead of inline: quoting a python one-liner through
+        # ssh is how this check silently degrades into "could not test".
+        probe = (
+            "import socket,struct\n"
+            "q=struct.pack('>HHHHHH',0x4242,0x0100,1,0,0,0)"
+            "+b'\\x06google\\x03com\\x00'+struct.pack('>HH',1,1)\n"
+            "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n"
+            "s.settimeout(5)\n"
+            "try:\n"
+            f"    s.sendto(q,('{SERVER_IP}',53))\n"
+            "    s.recvfrom(2048)\n"
+            "    print('RESPONDEU')\n"
+            "except socket.timeout:\n"
+            "    print('SILENCIO')\n"
+        )
+        result = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+             "-i", str(pathlib.Path.home() / ".ssh/id_ed25519"),
+             f"root@{SERVER_IP}", "python3 -"],
+            input=probe, capture_output=True, text=True, timeout=90)
+        answer = result.stdout.strip()
+        if answer not in ("RESPONDEU", "SILENCIO"):
+            return Check("nao e resolver aberto",
+                         f"nao consegui testar de outro ponto ({result.stderr.strip()[:40]})", WARN)
+        return Check("nao e resolver aberto",
+                     "respondeu a quem nao esta na lista!" if answer == "RESPONDEU"
+                     else "silencio para quem nao esta na lista",
+                     FAIL if answer == "RESPONDEU" else OK)
+
+
+def read_token(explicit: str | None) -> str:
+    if explicit:
+        return explicit.rstrip("/").split("/")[-1] if "/" in explicit else explicit
+    from_env = os.environ.get("FRAUDSCAN_CHECK_TOKEN")
+    if from_env:
+        return from_env
+    if ENV_FILE and ENV_FILE.exists():
+        match = re.search(r"^FRAUDSCAN_CHECK_TOKEN=(.*)$",
+                          ENV_FILE.read_text(encoding="utf-8", errors="replace"), re.M)
+        if match:
+            return match.group(1).strip()
+    raise SystemExit("informe o token: fraudscan-check <token> "
+                     "(ou defina FRAUDSCAN_CHECK_TOKEN no ambiente)")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="verifica o resolver em producao")
+    parser.add_argument("token", nargs="?", help="token pessoal ou o link inteiro")
+    parser.add_argument("--slug", help="slug do Android, ex: henry-7c1181")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+
+    checks = Production(read_token(args.token), args.slug).run()
+    failed = sum(check.status == FAIL for check in checks)
+
+    if args.json:
+        print(json.dumps([{"nome": c.name, "detalhe": c.detail, "status": c.status}
+                          for c in checks], indent=2, ensure_ascii=False))
+    else:
+        print(f"\nfraudscan em producao  ({DOMAIN} / {SERVER_IP})\n" + "-" * 62)
+        for check in checks:
+            print(f"  [{check.icon}] {check.name:28} {check.detail}")
+        print("-" * 62)
+        print("TUDO CERTO" if not failed else f"{failed} CHECAGEM(NS) FALHANDO")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

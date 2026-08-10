@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Install, remove and inspect the launchd jobs behind fraudscan.
+
+Two jobs: the always-on verdict daemon, and a weekly refresh of the public lists
+that also regenerates the extension bundle. Writing the plists here (instead of
+by hand) keeps the paths honest: they are derived from where this file lives.
+"""
+
+from __future__ import annotations
+
+import argparse
+import pathlib
+import plistlib
+import subprocess
+import sys
+
+BIN = pathlib.Path(__file__).resolve().parent
+HOME = pathlib.Path.home()
+AGENTS = HOME / "Library" / "LaunchAgents"
+LOGS = BIN.parent / "data" / "logs"
+DAEMON_LABEL = "dev.fraudscan.daemon"
+UPDATE_LABEL = "dev.fraudscan.update"
+# Sunday 04:00: the lists change daily but nothing breaks if a refresh is a few
+# days old, and a weekly job is one the user never notices.
+UPDATE_WEEKDAY, UPDATE_HOUR = 0, 4
+
+
+class Job:
+    def __init__(self, label: str, program: list[str], schedule: dict | None = None,
+                 keep_alive: bool = False) -> None:
+        self.label, self.program = label, program
+        self.schedule, self.keep_alive = schedule, keep_alive
+
+    @property
+    def path(self) -> pathlib.Path:
+        return AGENTS / f"{self.label}.plist"
+
+    def plist(self) -> dict:
+        LOGS.mkdir(parents=True, exist_ok=True)
+        data = {
+            "Label": self.label,
+            "ProgramArguments": self.program,
+            "StandardOutPath": str(LOGS / f"{self.label}.out.log"),
+            "StandardErrorPath": str(LOGS / f"{self.label}.err.log"),
+            "EnvironmentVariables": {"PATH": f"{BIN}:/usr/bin:/bin:/usr/sbin:/sbin"},
+        }
+        if self.keep_alive:
+            data["KeepAlive"] = True
+            data["RunAtLoad"] = True
+        if self.schedule:
+            data["StartCalendarInterval"] = self.schedule
+        return data
+
+    def install(self) -> None:
+        AGENTS.mkdir(parents=True, exist_ok=True)
+        self.path.write_bytes(plistlib.dumps(self.plist()))
+        subprocess.run(["launchctl", "unload", str(self.path)], capture_output=True)
+        result = subprocess.run(["launchctl", "load", str(self.path)], capture_output=True, text=True)
+        state = "carregado" if result.returncode == 0 else f"ERRO: {result.stderr.strip()}"
+        print(f"  {self.label}: {state}")
+
+    def uninstall(self) -> None:
+        if self.path.exists():
+            subprocess.run(["launchctl", "unload", str(self.path)], capture_output=True)
+            self.path.unlink()
+            print(f"  {self.label}: removido")
+        else:
+            print(f"  {self.label}: nao estava instalado")
+
+    def status(self) -> None:
+        listed = subprocess.run(["launchctl", "list"], capture_output=True, text=True).stdout
+        line = next((row for row in listed.splitlines() if self.label in row), None)
+        print(f"  {self.label}: {line.split()[0] + ' (pid/status)' if line else 'nao carregado'}")
+
+
+def jobs() -> list[Job]:
+    return [
+        Job(DAEMON_LABEL, [str(BIN / "fraudscand")], keep_alive=True),
+        Job(UPDATE_LABEL,
+            [str(BIN / "fraudscan"), "--update", "--export-extension", "--export-dns"],
+            schedule={"Weekday": UPDATE_WEEKDAY, "Hour": UPDATE_HOUR, "Minute": 0}),
+    ]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="servicos launchd do fraudscan")
+    parser.add_argument("acao", choices=["install", "uninstall", "status"])
+    args = parser.parse_args()
+
+    if sys.platform != "darwin":
+        print("launchd so existe no macOS", file=sys.stderr)
+        return 1
+
+    print(f"{args.acao}:")
+    for job in jobs():
+        getattr(job, args.acao)()
+    if args.acao == "install":
+        print(f"\nlogs em {LOGS}")
+        print("proximo passo: carregue a extensao seguindo lib/fraudscan-extension/INSTALL.md")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

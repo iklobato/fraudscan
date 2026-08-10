@@ -1,0 +1,10 @@
+# runtime data (sqlite verdict store, blocklist, token, logs) - regenerable/local
+data/
+
+# the source lives in lib/, but the global ~/.gitignore ignores every lib/ dir;
+# re-include it here so this project actually tracks its own code.
+!lib/
+
+# python + generated artifacts (order after !lib/ so they win inside lib/ too)
+__pycache__/
+*.pyc

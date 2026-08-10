@@ -1,0 +1,11 @@
+# fail2ban jail for SSH. Install as: /etc/fail2ban/jail.d/fraudscan-sshd.local
+# Then: sudo systemctl enable --now fail2ban
+# Reads the systemd journal, so it works even without /var/log/auth.log.
+[sshd]
+enabled  = true
+backend  = systemd
+maxretry = 4
+findtime = 10m
+bantime  = 1h
+# Never ban yourself. Put your own stable IPs here.
+# ignoreip = 127.0.0.1/8 ::1 <seu-ip>/32

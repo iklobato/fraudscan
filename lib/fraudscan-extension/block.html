@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <title>fraudscan: site bloqueado</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #fff;
+        --fg: #16181d;
+        --muted: #5b6270;
+        --line: #e4e7ec;
+        --danger: #b42318;
+        --danger-bg: #fef3f2;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #14161a;
+          --fg: #eceef2;
+          --muted: #98a1b0;
+          --line: #2a2f38;
+          --danger: #ff8a7a;
+          --danger-bg: #2a1614;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: var(--bg);
+        color: var(--fg);
+        font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      main { width: 100%; max-width: 640px; }
+      .tag {
+        display: inline-block;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: var(--danger-bg);
+        color: var(--danger);
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+      h1 { font-size: 26px; margin: 16px 0 6px; }
+      .domain { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+      p.lead { color: var(--muted); margin: 0 0 22px; }
+      .score {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        padding: 14px 16px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        margin-bottom: 18px;
+      }
+      .score b { font-size: 30px; }
+      ul { margin: 0 0 24px; padding-left: 20px; }
+      li { margin-bottom: 6px; }
+      .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+      button {
+        font: inherit;
+        padding: 10px 16px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: transparent;
+        color: var(--fg);
+        cursor: pointer;
+      }
+      button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); font-weight: 600; }
+      button[disabled] { opacity: 0.45; cursor: not-allowed; }
+      .confirm { margin-top: 18px; display: none; }
+      .confirm input {
+        font: inherit;
+        padding: 9px 12px;
+        width: 100%;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: transparent;
+        color: var(--fg);
+      }
+      footer { margin-top: 26px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 14px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <span class="tag" id="tag">FRAUDE PROVAVEL</span>
+      <h1>Parei antes de você pagar</h1>
+      <p class="lead"><span class="domain" id="domain"></span></p>
+
+      <div class="score">
+        <b id="score">--</b>
+        <span>de 100 de risco &middot; <span id="verdict"></span></span>
+      </div>
+
+      <p id="why-title"><strong>Por quê:</strong></p>
+      <ul id="reasons"></ul>
+
+      <div class="actions">
+        <button class="primary" id="back">Sair daqui</button>
+        <button id="proceed">Continuar mesmo assim</button>
+      </div>
+
+      <div class="confirm" id="confirm">
+        <p>Para continuar, digite o domínio: <span class="domain" id="echo"></span></p>
+        <input id="typed" autocomplete="off" spellcheck="false" placeholder="digite o domínio" />
+        <div class="actions" style="margin-top: 10px">
+          <button id="go" disabled>Estou ciente, abrir mesmo assim</button>
+          <button id="always">Confio neste site, nunca mais avise</button>
+        </div>
+      </div>
+
+      <footer>
+        A decisão foi tomada na sua máquina. Nenhum dado desta página saiu daqui.
+      </footer>
+    </main>
+    <script src="block.js"></script>
+  </body>
+</html>

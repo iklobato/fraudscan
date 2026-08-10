@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "fraudscan",
+  "version": "0.1.0",
+  "description": "Avisa antes de voce comprar em uma loja falsa. Decide localmente, nao envia nada para fora da sua maquina.",
+  "permissions": ["webNavigation", "storage", "tabs"],
+  "host_permissions": ["http://127.0.0.1:8787/*"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "options_page": "options.html",
+  "action": {
+    "default_title": "fraudscan"
+  },
+  "icons": {}
+}

@@ -1,0 +1,19 @@
+# DoT: o nome enviado no handshake e a credencial, porque o protocolo nao tem
+# outro campo. O TLS termina aqui (o Python fala DNS puro), e o nome fora da
+# lista cai numa porta fechada, entao a conexao morre sem chegar ao resolver.
+map $ssl_server_name $fraudscan_backend {
+    default 127.0.0.1:1;
+    include /etc/nginx/stream.d/dot-users.map;
+}
+# Um aparelho ou um scanner nao pode abrir conexoes sem limite. Um celular
+# mantem uma conexao DoT viva; 10 por IP e folga de sobra e trava abuso.
+limit_conn_zone $binary_remote_addr zone=dot_conn:10m;
+server {
+    listen 853 ssl;
+    ssl_certificate     /etc/letsencrypt/live/${FRAUDSCAN_DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${FRAUDSCAN_DOMAIN}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    limit_conn dot_conn 10;
+    proxy_pass $fraudscan_backend;
+    proxy_timeout 10s;
+}

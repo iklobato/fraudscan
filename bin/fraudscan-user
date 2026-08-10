@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Manage the closed list of people allowed to use the resolver.
+
+One credential per person, in two shapes because the two phone platforms
+authenticate differently: a token in the URL for iPhone (DoH carries a path) and
+a personal hostname for Android (DoT carries only a name). Adding or revoking
+someone rewrites the hostname map nginx uses and reloads it, which is the only
+step that needs the web server to know anything about people.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import logging
+import pathlib
+import subprocess
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "lib"))
+
+from config import settings  # noqa: E402
+from fraudscan import Store, configure_logging  # noqa: E402
+
+
+class UserAdmin:
+    log = logging.getLogger("fraudscan.users")
+    DOMAIN = settings.domain
+    DOT_MAP = pathlib.Path("/etc/nginx/stream.d/dot-users.map")
+
+    def __init__(self, store: Store | None = None) -> None:
+        self.store = store or Store()
+
+    def add(self, label: str) -> None:
+        user = self.store.add_user(label)
+        self.log.info("usuario criado: %s (slug %s)", user["label"], user["slug"])
+        self.sync_nginx()
+        print(f"\ncriado: {user['label']}")
+        print("\n  mande este link para a pessoa:")
+        print(f"  https://{self.DOMAIN}/u/{user['token']}/\n")
+        print("  (iPhone abre e instala em um toque; Android usa o nome abaixo)")
+        print(f"  Android: {user['slug']}.{self.DOMAIN}\n")
+
+    def revoke(self, slug: str) -> None:
+        if self.store.revoke_user(slug):
+            self.log.info("usuario revogado: %s", slug)
+            self.sync_nginx()
+            print(f"revogado: {slug}. O aparelho para de ser respondido agora.")
+        else:
+            self.log.warning("revoke sem efeito: slug '%s' nao esta ativo", slug)
+            print(f"nao encontrei ninguem ativo com o slug '{slug}'", file=sys.stderr)
+
+    def show(self) -> None:
+        users = self.store.active_users()
+        if not users:
+            print("nenhum usuario ativo. use: fraudscan-user add \"Nome\"")
+            return
+        print(f"{'nome':<20} {'slug (Android)':<24} {'desde':<12} link")
+        for user in users:
+            since = dt.date.fromtimestamp(user["created_at"]).isoformat()
+            print(f"{user['label'][:19]:<20} {user['slug']:<24} {since:<12} "
+                  f"https://{self.DOMAIN}/u/{user['token']}/")
+
+    def show_ips(self) -> None:
+        rows = self.store.allowed_ip_list()
+        if not rows:
+            print("nenhuma rede liberada. a pessoa abre https://.../u/<token>/liberar-ip "
+                  "de dentro de casa")
+            return
+        print(f"{'IP da rede':<18} {'de quem':<24} vence em")
+        for row in rows:
+            vence = dt.date.fromtimestamp(row["expires_at"])
+            dias = (vence - dt.date.today()).days
+            print(f"{row['ip']:<18} {row['slug']:<24} {vence.isoformat()} ({dias} dias)")
+
+    def sync_nginx(self) -> None:
+        """Rewrite the SNI allowlist. An unknown hostname must not reach the
+        resolver at all, which is what keeps the list closed on Android."""
+        if not self.DOT_MAP.parent.exists():
+            self.log.debug("sync ignorado: %s nao existe (fora do servidor)", self.DOT_MAP.parent)
+            return  # not on the server; nothing to sync
+        lines = [f"{user['slug']}.{self.DOMAIN} 127.0.0.1:5353;"
+                 for user in self.store.active_users()]
+        self.DOT_MAP.write_text("\n".join(lines) + "\n" if lines else "", encoding="utf-8")
+        result = subprocess.run(["nginx", "-s", "reload"], capture_output=True, text=True)
+        if result.returncode == 0:
+            self.log.info("nginx recarregado: %d usuario(s) na lista DoT", len(lines))
+        else:
+            self.log.error("nginx -s reload falhou: %s", result.stderr.strip())
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="usuarios do resolver fraudscan")
+    sub = parser.add_subparsers(dest="acao", required=True)
+    novo = sub.add_parser("add", help="convida uma pessoa")
+    novo.add_argument("nome")
+    fora = sub.add_parser("revoke", help="tira o acesso de uma pessoa")
+    fora.add_argument("slug")
+    sub.add_parser("list", help="quem esta dentro")
+    sub.add_parser("ips", help="quais redes estao liberadas na porta 53")
+    esquecer = sub.add_parser("forget-ips", help="esquece as redes de uma pessoa")
+    esquecer.add_argument("slug")
+    sub.add_parser("sync", help="regenera a lista do nginx")
+    args = parser.parse_args()
+    configure_logging()
+
+    admin = UserAdmin()
+    if args.acao == "add":
+        admin.add(args.nome)
+    elif args.acao == "revoke":
+        admin.revoke(args.slug)
+    elif args.acao == "sync":
+        admin.sync_nginx()
+        print("lista do nginx regenerada")
+    elif args.acao == "ips":
+        admin.show_ips()
+    elif args.acao == "forget-ips":
+        forgotten = admin.store.forget_ips(args.slug)
+        admin.log.info("redes esquecidas de %s: %d", args.slug, forgotten)
+        print(f"{forgotten} rede(s) esquecida(s)")
+    else:
+        admin.show()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

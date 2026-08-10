@@ -1,0 +1,48 @@
+[Unit]
+Description=fraudscan DNS resolver (loopback DoH/DoT behind nginx)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fraudscan
+# domain and public_ip come from [tool.fraudscan] in pyproject.toml (or override
+# them here with Environment=FRAUDSCAN_DOMAIN=... / FRAUDSCAN_PUBLIC_IP=...).
+# The scanner reads/writes the sqlite here; nginx talks to 127.0.0.1:5353 (DoT)
+# and 127.0.0.1:8053 (DoH), which are the resolver's defaults.
+Environment=FRAUDSCAN_DATA=/var/lib/fraudscan
+# INFO = visao geral (bloqueios, pendentes, scans, listas, auth falha).
+# Troque para DEBUG para ver cada consulta e cada decisao; ERROR/WARNING para so falhas.
+Environment=FRAUDSCAN_LOG_LEVEL=INFO
+# setup.sh fills __PYTHON__ (the venv) and __INSTALL_DIR__ (the clone location).
+ExecStart=__PYTHON__ __INSTALL_DIR__/lib/fraudsdns.py
+Restart=on-failure
+RestartSec=2
+
+# --- sandbox: shrink the blast radius if the resolver is ever exploited ------
+# The process only needs to read its code, write its sqlite, and open sockets.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/fraudscan
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+# The service binds only high loopback ports, so it needs no capability. If you
+# turn on `--public-port 53`, keep CAP_NET_BIND_SERVICE here and also add
+# `AmbientCapabilities=CAP_NET_BIND_SERVICE` so the unprivileged user may bind 53.
+CapabilityBoundingSet=
+# API keys (VirusTotal, Safe Browsing) belong here, not in the user's home:
+# ProtectHome hides ~, and passing them as Environment keeps them off disk.
+# Environment=VT_API_KEY=...  SAFEBROWSING_API_KEY=...
+
+[Install]
+WantedBy=multi-user.target
