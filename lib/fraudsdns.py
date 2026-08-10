@@ -207,6 +207,19 @@ class Resolver:
     """Decides, then forwards. Holds no state beyond the verdict service."""
 
     log = logging.getLogger("fraudscan.resolver")
+    # Search-domain junk (name.lan) and single-label names can never resolve on
+    # the public internet, so answer NXDOMAIN at once: no upstream round-trip and
+    # no wasted fraud scan. `.arpa` is left alone so reverse DNS still forwards.
+    LOCAL_SUFFIXES = (
+        ".lan",
+        ".local",
+        ".home",
+        ".home.arpa",
+        ".internal",
+        ".corp",
+        ".localdomain",
+        ".invalid",
+    )
 
     def __init__(self, service: VerdictService | None = None) -> None:
         self.service = service or VerdictService()
@@ -214,7 +227,13 @@ class Resolver:
         self.pending = 0
         self.forwarded = 0
         self.refused = 0
+        self.local = 0
         self.cache = AnswerCache()
+
+    @classmethod
+    def is_local_name(cls, name: str) -> bool:
+        name = name.lower()
+        return "." not in name or name.endswith(cls.LOCAL_SUFFIXES)
 
     def answer(self, query: bytes) -> bytes:
         message = Message(query)
@@ -224,6 +243,11 @@ class Resolver:
             return self.forward(query)
         if not name:
             return self.forward(query)
+
+        if self.is_local_name(name):
+            self.local += 1
+            self.log.debug("local/junk %s -> NXDOMAIN direto", name)
+            return message.nxdomain()
 
         verdict = self.service.verdict_for(name)
         if (
@@ -273,6 +297,7 @@ class Resolver:
             "pendentes": self.pending,
             "encaminhadas": self.forwarded,
             "recusadas_por_ip": self.refused,
+            "local_nxdomain": self.local,
             **self.cache.stats,
             **self.service.stats(),
         }

@@ -8,6 +8,11 @@ map $ssl_server_name $fraudscan_backend {
 # Um aparelho ou um scanner nao pode abrir conexoes sem limite. Um celular
 # mantem uma conexao DoT viva; 10 por IP e folga de sobra e trava abuso.
 limit_conn_zone $binary_remote_addr zone=dot_conn:10m;
+# Reuso de sessao TLS: sem isso cada reconexao refaz o handshake inteiro (~2 idas
+# e voltas). Guardar a sessao deixa a reconexao quase instantanea.
+ssl_session_cache shared:dot:10m;
+ssl_session_timeout 1h;
+ssl_session_tickets on;
 server {
     listen 853 ssl;
     ssl_certificate     /etc/letsencrypt/live/${FRAUDSCAN_DOMAIN}/fullchain.pem;
@@ -15,5 +20,7 @@ server {
     ssl_protocols TLSv1.2 TLSv1.3;
     limit_conn dot_conn 10;
     proxy_pass $fraudscan_backend;
-    proxy_timeout 10s;
+    # Mantem a conexao DoT do celular quente por 2 min de ociosidade, para a
+    # proxima consulta nao pagar um handshake novo.
+    proxy_timeout 120s;
 }
